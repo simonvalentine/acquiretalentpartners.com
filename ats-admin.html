@@ -690,15 +690,11 @@ tr { cursor:pointer; transition:background .1s; }
     <div class="login-logo">Acquire<span>TP</span></div>
     <div class="login-subtitle">Talent Platform</div>
     <h2>Sign in to ATS</h2>
-    <form onsubmit="return handleLogin(event)">
+    <form onsubmit="handleLogin(event)">
       <div class="login-field">
-        <label>Email</label>
-        <input type="email" id="loginEmail" placeholder="you@acquiretalentpartners.com" autofocus>
-      </div>
-      <div class="login-field">
-        <label>Password</label>
+        <label>Access key</label>
         <div class="input-wrap">
-          <input type="password" id="loginPassword" placeholder="Enter your password">
+          <input type="password" id="loginPassword" placeholder="Enter your access key" autocomplete="current-password" autofocus>
         </div>
       </div>
       <div class="login-error" id="loginError">Invalid email or password. Please try again.</div>
@@ -788,35 +784,55 @@ tr { cursor:pointer; transition:background .1s; }
 
 <script>
 // ═══════════ AUTH ═══════════
-const ATS_CREDENTIALS = {
-  email: 'simon@acquiretalentpartners.com',
-  password: 'AcquireATS2026!'
-};
+// The access key is checked by the backend, never in this page.
+// It is kept only for this browser tab and cleared when the tab closes.
+let adminKey = sessionStorage.getItem('ats_key') || '';
+sessionStorage.removeItem('ats_auth');
 
-function handleLogin(e) {
-  e.preventDefault();
-  const email = document.getElementById('loginEmail').value.trim();
-  const pw = document.getElementById('loginPassword').value;
-  if (email === ATS_CREDENTIALS.email && pw === ATS_CREDENTIALS.password) {
-    document.getElementById('loginOverlay').classList.add('hidden');
-    document.querySelector('.sidebar').style.display = '';
-    document.querySelector('.main').style.display = '';
-    sessionStorage.setItem('ats_auth', 'true');
-    document.getElementById('loginError').classList.remove('show');
-  } else {
-    document.getElementById('loginError').classList.add('show');
-  }
-  return false;
-}
-
-// Check if already authenticated this session
-if (sessionStorage.getItem('ats_auth') === 'true') {
-  document.getElementById('loginOverlay').classList.add('hidden');
-} else {
-  // Hide main content until login
+function showLogin(message) {
+  adminKey = '';
+  sessionStorage.removeItem('ats_key');
+  document.getElementById('loginOverlay').classList.remove('hidden');
   document.querySelector('.sidebar').style.display = 'none';
   document.querySelector('.main').style.display = 'none';
+  const err = document.getElementById('loginError');
+  err.textContent = message || '';
+  err.classList.toggle('show', !!message);
 }
+
+function showApp() {
+  document.getElementById('loginOverlay').classList.add('hidden');
+  document.querySelector('.sidebar').style.display = '';
+  document.querySelector('.main').style.display = '';
+  document.getElementById('loginError').classList.remove('show');
+}
+
+async function handleLogin(e) {
+  e.preventDefault();
+  const field = document.getElementById('loginPassword');
+  const btn = document.querySelector('.login-btn');
+  btn.disabled = true;
+  btn.textContent = 'Checking...';
+  try {
+    adminKey = field.value.trim();
+    const res = await postToServer({ action: 'signIn' });
+    if (res.success) {
+      sessionStorage.setItem('ats_key', adminKey);
+      field.value = '';
+      showApp();
+      fetchServerApplications();
+    } else {
+      showLogin('That access key is not right. Please try again.');
+    }
+  } catch (err) {
+    showLogin('Could not reach the server. Please try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Sign In';
+  }
+}
+
+if (adminKey) showApp(); else showLogin();
 
 // ═══════════ DATA ═══════════
 const statuses = ['new','reviewing','interview','offer','hired','rejected','withdrawn'];
@@ -839,23 +855,27 @@ function formatDateTime(d) {
 let serverApps = []; // Real applications from the server
 
 // Helper: POST to Apps Script (handles redirect)
-function postToServer(payload) {
+function postToServer(payload, signal) {
   return fetch(ATS_SERVER_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
-    body: JSON.stringify(payload),
-    redirect: 'follow'
-  }).then(r => r.json());
+    body: JSON.stringify({ ...payload, adminKey }),
+    redirect: 'follow',
+    signal
+  }).then(r => r.json()).then(data => {
+    if (data.authRequired && payload.action !== 'signIn') showLogin('Please sign in again.');
+    return data;
+  });
 }
 
 // Fetch real applications from the server (merged into candidates on load)
 async function fetchServerApplications() {
+  if (!adminKey) return;
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000); // 15s timeout (Apps Script can be slow on first call)
-    const res = await fetch(ATS_SERVER_URL + '?action=getApplications', { signal: controller.signal, redirect: 'follow' });
+    const data = await postToServer({ action: 'getApplications' }, controller.signal);
     clearTimeout(timeout);
-    const data = await res.json();
     if (data.success && data.applications) {
       serverApps = data.applications;
       // Merge into candidates array (replace any with matching IDs, add new ones)
@@ -1686,8 +1706,7 @@ let screeningQuestionsLoaded = false;
 
 async function loadAllScreeningQuestions() {
   try {
-    const res = await fetch(ATS_SERVER_URL + '?action=getAllScreeningQuestions', { redirect: 'follow' });
-    const data = await res.json();
+    const data = await postToServer({ action: 'getAllScreeningQuestions' });
     if (data.success && data.jobs) {
       screeningQuestionsCache = {};
       data.jobs.forEach(j => { screeningQuestionsCache[j.jobTitle] = j; });
@@ -2193,9 +2212,8 @@ async function testServerConnection() {
   el.innerHTML = '<span style="color:var(--accent);font-size:.82rem;">Testing connection...</span>';
   try {
     const start = Date.now();
-    const res = await fetch(ATS_SERVER_URL + '?action=getApplications', { redirect: 'follow' });
+    const data = await postToServer({ action: 'getApplications' });
     const elapsed = Date.now() - start;
-    const data = await res.json();
     if (data.success) {
       el.innerHTML = '<span style="color:#16a34a;font-size:.82rem;font-weight:600;">&#10003; Connected — ' + (data.applications?.length || 0) + ' applications found (' + elapsed + 'ms)</span>';
     } else {
@@ -2778,21 +2796,14 @@ async function sendEmail(templateId, candidateId) {
   }
 
   try {
-    const res = await fetch(ATS_SERVER_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({
-        action: 'sendEmail',
-        to: c.email,
-        toName: c.firstName + ' ' + c.lastName,
-        subject: subject,
-        html: htmlBody,
-        templateName: tpl.name
-      }),
-      redirect: 'follow'
+    const data = await postToServer({
+      action: 'sendEmail',
+      to: c.email,
+      toName: c.firstName + ' ' + c.lastName,
+      subject: subject,
+      html: htmlBody,
+      templateName: tpl.name
     });
-
-    const data = await res.json();
 
     if (data.success) {
       // Log the email

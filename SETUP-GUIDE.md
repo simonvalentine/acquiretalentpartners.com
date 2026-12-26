@@ -22,6 +22,15 @@
 4. Check the execution log — it will show the URL of the new "ATP ATS Database" spreadsheet
 5. Open that spreadsheet to verify it has two sheets: **Applications** and **Talent Network**
 
+## Step 2b: Set the admin access key
+
+1. In the Apps Script editor, click the gear (**Project Settings**)
+2. Under **Script properties**, add a property named `ADMIN_KEY`
+3. Use a long random value (16 characters or more) from a password manager
+4. Never write it in any file here: this repository is public
+
+Without `ADMIN_KEY`, applicants can still apply but nobody can open the ATS.
+
 ## Step 3: Deploy as Web App
 
 1. Click **Deploy** → **New deployment**
@@ -59,7 +68,7 @@ Use Find & Replace (Ctrl+H) to replace all instances of `PASTE_YOUR_APPS_SCRIPT_
 |--------|-------------|
 | Candidate applies on website | POST → Apps Script → saves to Google Sheet + sends you an email |
 | Candidate joins talent network | POST → Apps Script → saves to Talent Network sheet |
-| ATS admin loads | GET → Apps Script → reads all applications from the Sheet |
+| ATS admin loads (after sign-in) | POST → Apps Script → reads all applications from the Sheet |
 | You change status/rating/notes in ATS | POST → Apps Script → updates the Sheet row |
 | You send an email template from ATS | POST → Apps Script → sends via Gmail |
 

@@ -193,6 +193,10 @@ function callGeminiText(prompt, temperature) {
 function doGet(e) {
   const action = (e.parameter && e.parameter.action) || '';
 
+  // Only the applicant-facing questions are public. Everything else needs a signed-in POST.
+  if (action === 'getScreeningQuestions') return jsonResponse(publicScreeningQuestions_(e.parameter.jobTitle));
+  if (action) return jsonResponse({ success: false, authRequired: true, error: 'Sign-in required' });
+
   let result;
   switch (action) {
     case 'getApplications':
@@ -228,6 +232,19 @@ function doPost(e) {
   }
 
   const action = data.action || '';
+
+  if (PUBLIC_ACTIONS.indexOf(action) >= 0) {
+    if (!allowPublicSubmission_()) return jsonResponse({ success: false, error: 'Too many submissions right now. Please try again later.' });
+    data = cleanPublicInput_(data, '', 0);
+  } else {
+    if (!isAdmin_(data.adminKey)) return jsonResponse({ success: false, authRequired: true, error: 'Sign-in required' });
+    delete data.adminKey;
+    if (action === 'signIn') return jsonResponse({ success: true });
+    if (action === 'getApplications') return jsonResponse(getAllApplications());
+    if (action === 'getTalentNetwork') return jsonResponse(getAllTalentNetwork());
+    if (action === 'getApplication') return jsonResponse(getApplicationById(data.id));
+    if (action === 'getAllScreeningQuestions') return jsonResponse(getAllScreeningQuestions());
+  }
 
   let result;
   switch (action) {
@@ -2010,6 +2027,7 @@ function saveFileToDrive(fileData, appId, candidateName, docType) {
   if (!base64Match) return { url: '', name: fileData.name || '', id: '' };
 
   const mimeType = base64Match[1];
+  if (ALLOWED_FILE_TYPES.indexOf(mimeType) < 0 || base64Match[2].length > 8000000) return { url: '', name: '', id: '' };
   const base64Data = base64Match[2];
   const blob = Utilities.newBlob(Utilities.base64Decode(base64Data), mimeType, fileData.name || (docType + '.' + mimeType.split('/')[1]));
 
@@ -2017,8 +2035,8 @@ function saveFileToDrive(fileData, appId, candidateName, docType) {
   const file = appFolder.createFile(blob);
   file.setDescription(docType + ' for ' + candidateName + ' (' + appId + ')');
 
-  // Make viewable by anyone with the link (so ATS users can open it)
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  // Private: only the Google account that owns this script can open it
+  file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.EDIT);
 
   return {
     url: file.getUrl(),
@@ -2067,4 +2085,100 @@ function buildNotificationEmail(data, appId, appliedDate) {
       </div>
     </div>
   `;
+}
+
+// ═══════════ SECURITY ═══════════
+// The admin key lives ONLY in Project Settings → Script properties, as ADMIN_KEY
+// (16+ characters). Never write it in this file or in the website.
+
+const PUBLIC_ACTIONS = ['submitApplication', 'submitTalentNetwork'];
+const MAX_PUBLIC_PER_HOUR = 40;
+const ALLOWED_FILE_TYPES = [
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+];
+
+function isAdmin_(given) {
+  const key = PropertiesService.getScriptProperties().getProperty('ADMIN_KEY') || '';
+  // No key set, or one that is too short, means nobody gets in
+  const ok = key.length >= 16 && typeof given === 'string' && digest_(given) === digest_(key);
+  if (!ok) Utilities.sleep(1000);
+  return ok;
+}
+
+function digest_(text) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8));
+}
+
+function allowPublicSubmission_() {
+  const cache = CacheService.getScriptCache();
+  const slot = 'public-' + Math.floor(new Date().getTime() / 3600000);
+  const count = Number(cache.get(slot)) || 0;
+  if (count >= MAX_PUBLIC_PER_HOUR) return false;
+  cache.put(slot, String(count + 1), 3700);
+  return true;
+}
+
+// Makes text from the public form harmless in web pages, emails and the spreadsheet
+function cleanPublicInput_(value, key, depth) {
+  if (depth > 5) return '';
+  if (typeof value === 'string') {
+    if (key === 'dataUrl') return value;
+    let s = value.slice(0, 10000)
+      .replace(/[<>]/g, '')
+      .replace(/"/g, '\u201D')
+      .replace(/['`]/g, '\u2019')
+      .replace(/&(?=#|\w+;)/g, '& ');
+    if (/^\s*(javascript|data|vbscript)\s*:/i.test(s)) return '';
+    if (/^\s*[=@]/.test(s) || /^\s*[+-](?![\d\s(])/.test(s)) s = s.replace(/^[\s=@+-]+/, '');
+    return s;
+  }
+  if (Array.isArray(value)) return value.slice(0, 100).map(function (v) { return cleanPublicInput_(v, '', depth + 1); });
+  if (value && typeof value === 'object') {
+    const out = {};
+    Object.keys(value).slice(0, 100).forEach(function (k) {
+      if (/^\w+$/.test(k) && k !== '__proto__') out[k] = cleanPublicInput_(value[k], k, depth + 1);
+    });
+    return out;
+  }
+  return value;
+}
+
+// Applicants see the questions, not the model answers used for scoring
+function publicScreeningQuestions_(jobTitle) {
+  const result = getScreeningQuestions(jobTitle);
+  if (result.questions) {
+    result.questions = result.questions.map(function (q) {
+      return { question: q.question, category: q.category, weight: q.weight, mustHave: q.mustHave };
+    });
+  }
+  return result;
+}
+
+// Run once from the editor: makes every stored CV, its folders and the database private.
+// Logs counts only, no names.
+function lockExistingFiles() {
+  let checked = 0, wereOpen = 0, failed = 0;
+  const lock = function (item) {
+    checked++;
+    try {
+      if (item.getSharingAccess() !== DriveApp.Access.PRIVATE) {
+        wereOpen++;
+        item.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.EDIT);
+      }
+    } catch (err) { failed++; }
+  };
+  const walk = function (folder) {
+    lock(folder);
+    const files = folder.getFiles();
+    while (files.hasNext()) lock(files.next());
+    const subs = folder.getFolders();
+    while (subs.hasNext()) walk(subs.next());
+  };
+  const mains = DriveApp.getFoldersByName('ATP Applications');
+  while (mains.hasNext()) walk(mains.next());
+  const dbs = DriveApp.getFilesByName(SPREADSHEET_NAME);
+  while (dbs.hasNext()) lock(dbs.next());
+  Logger.log('Checked ' + checked + ', were open ' + wereOpen + ', could not change ' + failed);
 }

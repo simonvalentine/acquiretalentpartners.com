@@ -24,9 +24,9 @@ app.use(express.json({ limit: '2mb' }));
 
 // ═══════════ SMTP CONFIG ═══════════
 // Uses environment variables in production (Render)
-// Falls back to hardcoded values for local dev
+// The password must only ever come from an environment variable
 const SMTP_USER = process.env.SMTP_USER || 'hello@acquiretalentpartners.com';
-const SMTP_PASS = process.env.SMTP_PASS || 'uvxv jqfd utfm ylon';
+const SMTP_PASS = process.env.SMTP_PASS || '';
 
 const transporter = nodemailer.createTransport({
   service: 'gmail',
